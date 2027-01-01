@@ -32,12 +32,35 @@ export 'spool_tile.dart' show SpoolTile;
 
 enum _Page { spools, qr, nfc }
 
-/// Picks the spool Moonraker books the used filament on: from the list of all spools, by the QR code of a spool or
-/// by an NFC tag linked to it. Pops with the spool once Moonraker has it as the active one.
-class SelectSpoolmanSheet extends HookConsumerWidget {
-  const SelectSpoolmanSheet({super.key, required this.machineUUID});
+/// What a [SelectSpoolmanSheet] that only picks a spool is opened with.
+class PickSpoolSheetArgs {
+  const PickSpoolSheetArgs({required this.machineUUID, this.selectedSpoolId});
 
   final String machineUUID;
+
+  /// The spool that is picked right now, it is marked and listed first
+  final int? selectedSpoolId;
+}
+
+/// Picks a spool: from the list of all spools, by the QR code of a spool or by an NFC tag linked to it.
+///
+/// By default it picks the spool Moonraker books the used filament on, and pops with the spool once Moonraker has it
+/// as the active one. With [activate] off it only pops with the spool, for a caller that does something else with it.
+class SelectSpoolmanSheet extends HookConsumerWidget {
+  const SelectSpoolmanSheet({super.key, required this.machineUUID, this.activate = true, this.selectedSpoolId});
+
+  SelectSpoolmanSheet.pick({super.key, required PickSpoolSheetArgs args})
+    : machineUUID = args.machineUUID,
+      activate = false,
+      selectedSpoolId = args.selectedSpoolId;
+
+  final String machineUUID;
+
+  /// Make the picked spool the active one of Moonraker
+  final bool activate;
+
+  /// Without [activate]: the spool that is picked right now, instead of the active one of Moonraker
+  final int? selectedSpoolId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -45,11 +68,12 @@ class SelectSpoolmanSheet extends HookConsumerWidget {
     // Keeps the service, and with it the answers it already has, while the sheet is open
     final service = ref.watch(spoolmanServiceProvider(machineUUID));
 
-    /// Makes the [spool] the active one and closes the sheet with it. A failure is shown, the sheet stays open.
+    /// Closes the sheet with the [spool], after making it the active one if the sheet is to [activate]. A failure
+    /// is shown, the sheet stays open.
     Future<void> select(GetSpool spool) async {
       final snackBarService = ref.read(snackBarServiceProvider);
       try {
-        await service.setActiveSpool(spool);
+        if (activate) await service.setActiveSpool(spool);
         if (context.mounted) context.pop(BottomSheetResult.confirmed(spool));
       } catch (e) {
         talker.warning('[Spoolman $machineUUID] Could not set spool ${spool.id} active: $e');
@@ -65,15 +89,29 @@ class SelectSpoolmanSheet extends HookConsumerWidget {
 
     void back() => page.value = _Page.spools;
 
+    // The spool that is marked as the current one
+    final currentSpoolId = activate
+        ? ref.watch(activeSpoolProvider(machineUUID).select((spool) => spool.value?.id))
+        : selectedSpoolId;
+
     return switch (page.value) {
       _Page.spools => _SpoolsPage(
         machineUUID: machineUUID,
+        currentSpoolId: currentSpoolId,
         onSelect: select,
         onScanQr: () => page.value = _Page.qr,
         onScanNfc: () => page.value = _Page.nfc,
       ),
       _Page.qr => _QrPage(machineUUID: machineUUID, onSelect: select, onBack: back),
-      _Page.nfc => _NfcPage(machineUUID: machineUUID, onSelect: select, onBack: back),
+      _Page.nfc => _NfcPage(
+        machineUUID: machineUUID,
+        currentSpoolId: currentSpoolId,
+        selectLabel: activate
+            ? 'bottom_sheets.select_spool.set_active'
+            : 'pages.dashboard.control.spoolman_card.select_spool',
+        onSelect: select,
+        onBack: back,
+      ),
     };
   }
 }
@@ -94,12 +132,16 @@ int Function(GetSpool, GetSpool) _pickOrder(int? activeSpoolId) => (a, b) {
 class _SpoolsPage extends HookConsumerWidget {
   const _SpoolsPage({
     required this.machineUUID,
+    required this.currentSpoolId,
     required this.onSelect,
     required this.onScanQr,
     required this.onScanNfc,
   });
 
   final String machineUUID;
+
+  /// The spool that is marked and listed first
+  final int? currentSpoolId;
   final Future<void> Function(GetSpool) onSelect;
   final VoidCallback onScanQr;
   final VoidCallback onScanNfc;
@@ -110,7 +152,7 @@ class _SpoolsPage extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final themeData = Theme.of(context);
     final spoolList = ref.watch(spoolListProvider(machineUUID));
-    final activeSpoolId = ref.watch(activeSpoolProvider(machineUUID).select((spool) => spool.value?.id));
+    final activeSpoolId = currentSpoolId;
     final serverInfo = ref.watch(spoolmanServerInfoProvider(machineUUID)).value;
     final service = ref.watch(spoolmanServiceProvider(machineUUID));
 
@@ -473,9 +515,19 @@ class _NfcFailed extends _NfcResult {
 /// Reads an NFC tag and offers the spool it is linked to in Spoolman, or the spools of the filament it is linked to.
 /// A tag without a link is taken by what is written on it, see [SpoolmanTagContent].
 class _NfcPage extends HookConsumerWidget {
-  const _NfcPage({required this.machineUUID, required this.onSelect, required this.onBack});
+  const _NfcPage({
+    required this.machineUUID,
+    required this.currentSpoolId,
+    required this.selectLabel,
+    required this.onSelect,
+    required this.onBack,
+  });
 
   final String machineUUID;
+  final int? currentSpoolId;
+
+  /// Translation key of the button that takes the spool of the tag
+  final String selectLabel;
   final Future<void> Function(GetSpool) onSelect;
   final VoidCallback onBack;
 
@@ -518,7 +570,7 @@ class _NfcPage extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final themeData = Theme.of(context);
-    final activeSpoolId = ref.watch(activeSpoolProvider(machineUUID).select((spool) => spool.value?.id));
+    final activeSpoolId = currentSpoolId;
 
     // Every attempt is a scan of its own
     final attempt = useState(0);
@@ -591,7 +643,7 @@ class _NfcPage extends HookConsumerWidget {
                   child: FilledButton(
                     style: FilledButton.styleFrom(minimumSize: buttonSize),
                     onPressed: () => onSelect(single),
-                    child: const Text('bottom_sheets.select_spool.set_active').tr(),
+                    child: Text(selectLabel).tr(),
                   ),
                 ),
               ],
