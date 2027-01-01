@@ -54,6 +54,7 @@ class DashboardLayoutService {
         DashboardComponentType.machineStatus,
         DashboardComponentType.temperatureSensorPreset,
         DashboardComponentType.afc,
+        DashboardComponentType.spoolman,
         DashboardComponentType.webcam,
         DashboardComponentType.controlXYZ,
         DashboardComponentType.zOffset,
