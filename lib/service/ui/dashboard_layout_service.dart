@@ -56,6 +56,7 @@ class DashboardLayoutService {
         DashboardComponentType.afc,
         DashboardComponentType.spoolman,
         DashboardComponentType.webcam,
+        DashboardComponentType.gcodePreview,
         DashboardComponentType.controlXYZ,
         DashboardComponentType.zOffset,
       ]),
